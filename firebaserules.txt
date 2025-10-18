@@ -1,0 +1,139 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper function to check if a user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Helper function to get the current user's UID
+    function getUserId() {
+      return request.auth.uid;
+    }
+
+    // Helper: support, admin, or super_admin
+    function hasSupportAdminOrSuperAdminRole() {
+      return exists(/databases/$(database)/documents/users/$(getUserId())) && (
+        get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'support' ||
+        get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'admin' ||
+        get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'super_admin'
+      );
+    }
+
+    // NEW HELPER: For Super Admin specific access
+    function hasSuperAdminRole() {
+      return exists(/databases/$(database)/documents/users/$(getUserId())) &&
+             get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'super_admin';
+    }
+
+    // Helper: site_admin can read tickets for their own company/client
+    function isSiteAdminForTicket() {
+      return exists(/databases/$(database)/documents/users/$(getUserId())) &&
+        get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'site_admin' &&
+        get(/databases/$(database)/documents/users/$(getUserId())).data.client_name == resource.data.client_name;
+    }
+
+    match /tickets/{ticketId} {
+      allow read: if isAuthenticated() && (
+        resource.data.reporter_id == getUserId() ||
+        hasSupportAdminOrSuperAdminRole() ||
+        isSiteAdminForTicket()
+      );
+
+      // Allow collection-level queries for tickets based on user role
+      allow list: if isAuthenticated() && (
+        // Users can list tickets they created
+        resource.data.reporter_id == getUserId() ||
+        // Support/Admin/Super Admin can list all tickets
+        hasSupportAdminOrSuperAdminRole() ||
+        // Site admin can list tickets for their client
+        (exists(/databases/$(database)/documents/users/$(getUserId())) &&
+         get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'site_admin' &&
+         get(/databases/$(database)/documents/users/$(getUserId())).data.client_name == resource.data.client_name)
+      );
+
+      // Allow authenticated users to create tickets
+      allow create: if isAuthenticated() &&
+        request.resource.data.reporter_id == getUserId();
+
+      // Allow authenticated users to update tickets
+      allow update: if isAuthenticated() && (
+        resource.data.reporter_id == getUserId() ||
+        hasSupportAdminOrSuperAdminRole()
+      );
+
+      // Deny delete by default, adjust if deletion functionality is needed
+      allow delete: if false;
+    }
+
+    // Helper: site_admin can read users from their own company/client
+    function isSiteAdminForUser() {
+      return exists(/databases/$(database)/documents/users/$(getUserId())) &&
+        get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'site_admin' &&
+        get(/databases/$(database)/documents/users/$(getUserId())).data.client_name == resource.data.client_name;
+    }
+
+    // Rules for the 'users' collection
+    match /users/{userId} {
+      // Allow users to read their own profile data (e.g., roles)
+      allow read: if isAuthenticated() && (
+        getUserId() == userId || 
+        hasSupportAdminOrSuperAdminRole() ||
+        isSiteAdminForUser()
+      );
+      // Allow users to update their own profile (e.g., mustChangePassword)
+      allow update: if isAuthenticated() && getUserId() == userId;
+      allow create: if false;
+      allow delete: if false;
+    }
+
+    // --- NEW RULES FOR 'clients' COLLECTION ---
+    match /clients/{clientId} {
+      // Allow only Super Admins to read client data (site_admin should not access clients collection)
+      allow read: if hasSuperAdminRole();
+      // Allow only Super Admins to create, update, or delete client documents.
+      allow create, update, delete: if hasSuperAdminRole();
+    }
+    // --- END NEW RULES FOR 'clients' COLLECTION ---
+
+    // Public artifacts (e.g., app-wide configurations if any)
+    match /artifacts/{appId}/public/data/{document=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // Private user data (if any)
+    match /artifacts/{appId}/users/{userId}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Rules for the 'activities' collection
+    match /activities/{activityId} {
+      // Allow all authenticated users to read activities (for dashboard display)
+      allow read: if isAuthenticated();
+      // Allow authenticated users to create activities (for testing and frontend operations)
+      allow create: if isAuthenticated();
+      // Allow only the backend to update/delete activities (for security)
+      allow update, delete: if false;
+    }
+
+    // Rules for the 'read_states' collection
+    match /read_states/{userId} {
+      // Allow users to read and write their own read states
+      allow read, write: if isAuthenticated() && getUserId() == userId;
+    }
+
+    // Rules for the 'notifications' collection
+    match /notifications/{notificationId} {
+      // Allow users to read their own notifications
+      allow read: if isAuthenticated() && resource.data.userId == getUserId();
+      // Allow creation of notifications (typically by backend)
+      allow create: if isAuthenticated();
+      // Allow users to update their own notifications (mark as read, etc.)
+      allow update: if isAuthenticated() && resource.data.userId == getUserId();
+      // Prevent deletion of notifications
+      allow delete: if false;
+    }
+  }
+}
